@@ -56,15 +56,28 @@ class SimulatorCore:
         self.running = False
         self._last_tick = time.perf_counter()
         self._sim_target = 0.0  # sim time the stepping loop is catching up to
+        self._pending_load: str | None = None
+        self._load_announced = False  # "Loading" status has been drawn once
+        self._message = ""  # extra status line, e.g. the last load error
 
     # ---------- GUI actions ----------
 
     def load_model(self, path: str) -> None:
+        """Queue a model load for the next tick, so the "Loading" status is
+        drawn before the load blocks the loop."""
+        self._pending_load = path
+        self._load_announced = False
+        self.running = False
+        self.gui.set_status(f"Loading {Path(path).name} ...")
+
+    def _load_now(self, path: str) -> None:
         try:
             sim = self.loader.load(path)
         except Exception as exc:  # show load errors in the GUI instead of crashing
-            self.gui.set_status(f"Failed to load {Path(path).name}:\n{exc}")
+            self._message = f"Failed to load {Path(path).name}:\n{exc}"
+            self.gui.set_status(self._message)
             return
+        self._message = ""
 
         self.running = False
         if self.renderer is not None:
@@ -155,6 +168,13 @@ class SimulatorCore:
             mujoco.mj_step(m, d)
 
     def tick(self) -> None:
+        if self._pending_load is not None:
+            if not self._load_announced:
+                # Skip this tick so one frame shows the "Loading" status.
+                self._load_announced = True
+                return
+            path, self._pending_load = self._pending_load, None
+            self._load_now(path)
         if self.sim is None:
             return
         if self.running:
@@ -166,6 +186,7 @@ class SimulatorCore:
             f"Model: {self.sim.path.name}\n"
             f"State: {state}   t = {self.sim.data.time:.3f} s\n"
             f"Joints: {len(self.sim.joints)}   Actuators: {self.sim.model.nu}"
+            + (f"\n\n{self._message}" if self._message else "")
         )
 
     def run(self, initial_model: str | None = None) -> None:

@@ -55,6 +55,10 @@ class SimulatorGUI:
 
     def build(self) -> None:
         dpg.create_context()
+        # Run widget callbacks on the main thread (see render_frame) instead of
+        # Dear PyGui's worker thread: MuJoCo's GL context and MjData are used
+        # from the main loop, and touching them from another thread deadlocks.
+        dpg.configure_app(manual_callback_management=True)
 
         with dpg.texture_registry():
             dpg.add_raw_texture(
@@ -120,7 +124,9 @@ class SimulatorGUI:
         return dpg.is_dearpygui_running()
 
     def render_frame(self) -> None:
+        """Draw one frame, then run the callbacks it triggered on this thread."""
         dpg.render_dearpygui_frame()
+        dpg.run_callbacks(dpg.get_callback_queue())
 
     def stop(self) -> None:
         dpg.stop_dearpygui()
