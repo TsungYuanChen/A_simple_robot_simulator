@@ -1,0 +1,14 @@
+[project]
+name = "robot-mujoco-simulator"
+version = "0.1.0"
+description = "MuJoCo robot simulator with a Dear PyGui interface"
+requires-python = ">=3.11"
+dependencies = [
+    "dearpygui>=2.0",
+    "mujoco>=4.0",
+    "numpy>=2.4.6",
+]
+
+[tool.uv]
+# src/ holds scripts run directly (uv run src/core.py), not an installable package.
+package = false

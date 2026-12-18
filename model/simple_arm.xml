@@ -1,0 +1,55 @@
+<!-- Sample 3-DOF arm with position actuators, plus one unactuated slide joint
+     (a gripper finger) to exercise the "direct" control path. -->
+<mujoco model="simple_arm">
+  <compiler angle="radian"/>
+  <option timestep="0.002" gravity="0 0 -9.81"/>
+
+  <default>
+    <joint damping="2" armature="0.01"/>
+    <geom contype="0" conaffinity="0" rgba="0.8 0.8 0.85 1"/>
+    <position kp="50"/>
+  </default>
+
+  <visual>
+    <headlight ambient="0.4 0.4 0.4" diffuse="0.6 0.6 0.6"/>
+  </visual>
+
+  <asset>
+    <texture name="grid" type="2d" builtin="checker" rgb1="0.2 0.3 0.4" rgb2="0.15 0.2 0.25" width="512" height="512"/>
+    <material name="grid" texture="grid" texrepeat="8 8" reflectance="0.1"/>
+  </asset>
+
+  <worldbody>
+    <light pos="0 0 3" dir="0 0 -1"/>
+    <geom name="floor" type="plane" size="2 2 0.1" material="grid" contype="1" conaffinity="1"/>
+
+    <body name="base" pos="0 0 0.05">
+      <geom type="cylinder" size="0.08 0.05" rgba="0.3 0.3 0.35 1"/>
+      <body name="turret" pos="0 0 0.05">
+        <joint name="base_yaw" type="hinge" axis="0 0 1" range="-3.14159 3.14159"/>
+        <geom type="cylinder" size="0.05 0.05" pos="0 0 0.05"/>
+        <body name="upper_arm" pos="0 0 0.1">
+          <joint name="shoulder" type="hinge" axis="0 1 0" range="-1.5708 1.5708"/>
+          <geom type="capsule" fromto="0 0 0 0 0 0.3" size="0.03" rgba="0.9 0.5 0.2 1"/>
+          <body name="forearm" pos="0 0 0.3">
+            <joint name="elbow" type="hinge" axis="0 1 0" range="-2.5 2.5"/>
+            <geom type="capsule" fromto="0 0 0 0 0 0.25" size="0.025" rgba="0.2 0.6 0.9 1"/>
+            <body name="hand" pos="0 0 0.25">
+              <geom type="box" size="0.04 0.01 0.01"/>
+              <body name="finger" pos="0 0 0.01">
+                <joint name="finger_slide" type="slide" axis="1 0 0" range="-0.03 0.03"/>
+                <geom type="box" size="0.005 0.01 0.03" pos="0 0 0.03" rgba="0.9 0.9 0.3 1"/>
+              </body>
+            </body>
+          </body>
+        </body>
+      </body>
+    </body>
+  </worldbody>
+
+  <actuator>
+    <position name="base_yaw" joint="base_yaw" ctrlrange="-3.14159 3.14159"/>
+    <position name="shoulder" joint="shoulder" kp="80" ctrlrange="-1.5708 1.5708"/>
+    <position name="elbow" joint="elbow" ctrlrange="-2.5 2.5"/>
+  </actuator>
+</mujoco>

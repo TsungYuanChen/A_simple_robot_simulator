@@ -1,0 +1,190 @@
+"""Simulator entry point: connects the model loader, the MuJoCo physics and the GUI.
+
+Run:  python src/core.py [path/to/model.xml]
+"""
+
+from __future__ import annotations
+
+import os
+import sys
+
+# Offscreen rendering backend; must be chosen before mujoco is imported.
+# CGL on macOS avoids a second GLFW instance next to Dear PyGui's.
+if sys.platform == "darwin":
+    os.environ.setdefault("MUJOCO_GL", "cgl")
+
+import time
+from pathlib import Path
+
+import mujoco
+
+from gui import GuiCallbacks, SimulatorGUI
+from model_loader import LoadedModel, ModelLoader
+
+PROJECT_ROOT = Path(__file__).resolve().parent.parent
+MODEL_DIR = PROJECT_ROOT / "model"
+RENDER_SIZE = (800, 600)  # width, height
+MAX_STEP_WALL_TIME = 0.05  # s; caps catch-up stepping after a slow frame
+
+_CAMERA_ACTIONS = {
+    "rotate": mujoco.mjtMouse.mjMOUSE_ROTATE_V,
+    "pan": mujoco.mjtMouse.mjMOUSE_MOVE_V,
+    "zoom": mujoco.mjtMouse.mjMOUSE_ZOOM,
+}
+
+
+class SimulatorCore:
+    def __init__(self):
+        self.loader = ModelLoader()
+        self.gui = SimulatorGUI(
+            GuiCallbacks(
+                on_load=self.load_model,
+                on_run=self.run_sim,
+                on_pause=self.pause_sim,
+                on_reset=self.reset,
+                on_exit=self.exit,
+                on_joint_change=self.set_joint_target,
+                on_camera=self.move_camera,
+            ),
+            render_size=RENDER_SIZE,
+            model_dir=MODEL_DIR,
+        )
+        self.sim: LoadedModel | None = None
+        self.renderer: mujoco.Renderer | None = None
+        self.camera = mujoco.MjvCamera()
+        self.targets: list[float] = []  # one per joint in self.sim.joints
+        self.running = False
+        self._last_tick = time.perf_counter()
+        self._sim_target = 0.0  # sim time the stepping loop is catching up to
+
+    # ---------- GUI actions ----------
+
+    def load_model(self, path: str) -> None:
+        try:
+            sim = self.loader.load(path)
+        except Exception as exc:  # show load errors in the GUI instead of crashing
+            self.gui.set_status(f"Failed to load {Path(path).name}:\n{exc}")
+            return
+
+        self.running = False
+        if self.renderer is not None:
+            self.renderer.close()
+        w, h = RENDER_SIZE
+        vis = sim.model.vis.global_
+        vis.offwidth, vis.offheight = max(vis.offwidth, w), max(vis.offheight, h)
+        self.renderer = mujoco.Renderer(sim.model, height=h, width=w)
+        mujoco.mjv_defaultFreeCamera(sim.model, self.camera)
+
+        self.sim = sim
+        self.gui.set_joints(sim.joints)
+        self.reset()
+
+    def run_sim(self) -> None:
+        if self.sim is not None:
+            self.running = True
+            self._last_tick = time.perf_counter()
+            self._sim_target = self.sim.data.time
+
+    def pause_sim(self) -> None:
+        self.running = False
+
+    def reset(self) -> None:
+        if self.sim is None:
+            return
+        m, d = self.sim.model, self.sim.data
+        if m.nkey > 0:
+            mujoco.mj_resetDataKeyframe(m, d, 0)
+        else:
+            mujoco.mj_resetData(m, d)
+        self.targets = []
+        for j in self.sim.joints:
+            lo, hi = j.range
+            self.targets.append(min(max(float(d.qpos[j.qpos_adr]), lo), hi))
+        self._apply_targets(set_actuated_qpos=True)
+        mujoco.mj_forward(m, d)
+        self._sim_target = d.time
+        self.gui.set_joint_values(self.targets)
+
+    def exit(self) -> None:
+        self.gui.stop()
+
+    def set_joint_target(self, index: int, value: float) -> None:
+        if self.sim is None:
+            return
+        self.targets[index] = value
+        if not self.running:
+            # While paused, move the robot so the change is visible right away.
+            self._apply_targets(set_actuated_qpos=True)
+            mujoco.mj_forward(self.sim.model, self.sim.data)
+
+    def move_camera(self, action: str, dx: float, dy: float) -> None:
+        if self.sim is None:
+            return
+        h = RENDER_SIZE[1]
+        mujoco.mjv_moveCamera(self.sim.model, _CAMERA_ACTIONS[action], dx / h, dy / h, self.camera)
+
+    # ---------- simulation ----------
+
+    def _apply_targets(self, set_actuated_qpos: bool = False) -> None:
+        """Push slider targets into MuJoCo.
+
+        Joints with a position actuator get the target as ctrl, so physics drives
+        them. Joints without one are set directly (qpos, zero velocity).
+        """
+        d = self.sim.data
+        for j, target in zip(self.sim.joints, self.targets):
+            if j.actuated:
+                d.ctrl[j.actuator_id] = target
+                if not set_actuated_qpos:
+                    continue
+            d.qpos[j.qpos_adr] = target
+            d.qvel[j.dof_adr] = 0.0
+
+    def _step(self) -> None:
+        """Advance simulated time to keep pace with wall-clock time.
+
+        The target accumulates separately from data.time so the partial step
+        overshoot of one frame is paid back in the next instead of adding up.
+        """
+        now = time.perf_counter()
+        self._sim_target += min(now - self._last_tick, MAX_STEP_WALL_TIME)
+        self._last_tick = now
+        m, d = self.sim.model, self.sim.data
+        while d.time < self._sim_target:
+            self._apply_targets()
+            mujoco.mj_step(m, d)
+
+    def tick(self) -> None:
+        if self.sim is None:
+            return
+        if self.running:
+            self._step()
+        self.renderer.update_scene(self.sim.data, camera=self.camera)
+        self.gui.update_frame(self.renderer.render())
+        state = "running" if self.running else "paused"
+        self.gui.set_status(
+            f"Model: {self.sim.path.name}\n"
+            f"State: {state}   t = {self.sim.data.time:.3f} s\n"
+            f"Joints: {len(self.sim.joints)}   Actuators: {self.sim.model.nu}"
+        )
+
+    def run(self, initial_model: str | None = None) -> None:
+        self.gui.build()
+        if initial_model:
+            self.load_model(initial_model)
+        try:
+            while self.gui.is_running():
+                self.tick()
+                self.gui.render_frame()
+        finally:
+            if self.renderer is not None:
+                self.renderer.close()
+            self.gui.shutdown()
+
+
+def main() -> None:
+    SimulatorCore().run(sys.argv[1] if len(sys.argv) > 1 else None)
+
+
+if __name__ == "__main__":
+    main()
