@@ -17,14 +17,23 @@ import time
 from pathlib import Path
 
 import mujoco
+import numpy as np
 
 from gui import GuiCallbacks, SimulatorGUI
+from ik_controller import IKController
 from model_loader import LoadedModel, ModelLoader
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 MODEL_DIR = PROJECT_ROOT / "model"
 RENDER_SIZE = (800, 600)  # width, height
 MAX_STEP_WALL_TIME = 0.05  # s; caps catch-up stepping after a slow frame
+IK_RANGE_SCALE = 0.75  # IK position sliders span EE position +/- this * model extent
+
+_DRAG_ACTIONS = {
+    "move": mujoco.mjtMouse.mjMOUSE_MOVE_V,  # in the plane facing the camera
+    "move_h": mujoco.mjtMouse.mjMOUSE_MOVE_H,  # in the horizontal plane
+    "rotate": mujoco.mjtMouse.mjMOUSE_ROTATE_V,
+}
 
 _CAMERA_ACTIONS = {
     "rotate": mujoco.mjtMouse.mjMOUSE_ROTATE_V,
@@ -45,6 +54,14 @@ class SimulatorCore:
                 on_exit=self.exit,
                 on_joint_change=self.set_joint_target,
                 on_camera=self.move_camera,
+                on_view_press=self.grab_in_view,
+                on_view_drag=self.drag_in_view,
+                on_view_release=self.release_in_view,
+                on_mode_toggle=self.toggle_mode,
+                on_ik_frame=self.set_ik_frame,
+                on_ik_orientation=self.set_ik_orientation,
+                on_ik_target=self.set_ik_target,
+                on_ik_snap=self.snap_ik_target,
             ),
             render_size=RENDER_SIZE,
             model_dir=MODEL_DIR,
@@ -52,6 +69,8 @@ class SimulatorCore:
         self.sim: LoadedModel | None = None
         self.renderer: mujoco.Renderer | None = None
         self.camera = mujoco.MjvCamera()
+        self.vis_option = mujoco.MjvOption()
+        self._perturb: mujoco.MjvPerturb | None = None  # set while the robot is being dragged
         self.targets: list[float] = []  # one per joint in self.sim.joints
         self.running = False
         self._last_tick = time.perf_counter()
@@ -59,6 +78,8 @@ class SimulatorCore:
         self._pending_load: str | None = None
         self._load_announced = False  # "Loading" status has been drawn once
         self._message = ""  # extra status line, e.g. the last load error
+        self.ik: IKController | None = None
+        self.ik_mode = False  # True: joint targets come from the IK, not the sliders
 
     # ---------- GUI actions ----------
 
@@ -89,8 +110,25 @@ class SimulatorCore:
         mujoco.mjv_defaultFreeCamera(sim.model, self.camera)
 
         self.sim = sim
+        self.ik_mode = False
+        self._perturb = None
+        self.gui.set_mode(False)
         self.gui.set_joints(sim.joints)
+        self._setup_ik()
         self.reset()
+
+    def _setup_ik(self) -> None:
+        try:
+            self.ik = IKController(self.sim.model, self.sim.joints)
+        except Exception as exc:  # IK is optional; joint mode still works
+            self.ik = None
+            self._message = f"IK unavailable: {exc}"
+        if self.ik is None or self.ik.frame is None:
+            self.ik = None
+            self.gui.set_ik_frames([], None)
+            return
+        self.gui.set_ik_frames([f.label for f in self.ik.frames], self.ik.frame.label)
+        self.gui.set_ik_orientation(self.ik.track_orientation)
 
     def run_sim(self) -> None:
         if self.sim is not None:
@@ -117,12 +155,14 @@ class SimulatorCore:
         mujoco.mj_forward(m, d)
         self._sim_target = d.time
         self.gui.set_joint_values(self.targets)
+        if self.ik_mode:
+            self.snap_ik_target()
 
     def exit(self) -> None:
         self.gui.stop()
 
     def set_joint_target(self, index: int, value: float) -> None:
-        if self.sim is None:
+        if self.sim is None or self.ik_mode:
             return
         self.targets[index] = value
         if not self.running:
@@ -135,6 +175,141 @@ class SimulatorCore:
             return
         h = RENDER_SIZE[1]
         mujoco.mjv_moveCamera(self.sim.model, _CAMERA_ACTIONS[action], dx / h, dy / h, self.camera)
+
+    # ---------- dragging the robot in the 3D view ----------
+
+    def grab_in_view(self, button: str, relx: float, rely: float) -> bool:
+        """Mouse press on the view. If it hits a body the IK can move, make that
+        body the end-effector (entering IK mode if needed) and start a drag."""
+        if self.sim is None or self.renderer is None or self.ik is None:
+            return False
+        m, d = self.sim.model, self.sim.data
+        w, h = RENDER_SIZE
+        selpnt = np.zeros(3)
+        geomid, flexid, skinid = (np.full(1, -1, dtype=np.int32) for _ in range(3))
+        body = mujoco.mjv_select(m, d, self.vis_option, w / h, relx, rely,
+                                 self.renderer.scene, selpnt, geomid, flexid, skinid)
+        frame = self.ik.frame_for_body(body) if body > 0 else None
+        if frame is None:  # background, floor or a fixed part: camera drag
+            return False
+
+        if not self.ik_mode:
+            self.ik_mode = True
+            self.gui.set_mode(True)
+        if frame != self.ik.frame:
+            self.ik.set_frame(frame)
+            self.gui.set_ik_frames([f.label for f in self.ik.frames], frame.label)
+            self.gui.set_ik_orientation(self.ik.track_orientation)
+        self.snap_ik_target()
+
+        pert = mujoco.MjvPerturb()
+        pert.select = body
+        pert.refselpos[:] = selpnt
+        mujoco.mjv_initPerturb(m, d, self.renderer.scene, pert)  # sets the drag scale
+        pos, quat, _ = self.ik.target_pose()
+        pert.refpos[:] = pos
+        pert.refquat[:] = quat
+        self._perturb = pert
+        return True
+
+    def drag_in_view(self, action: str, dx: float, dy: float) -> None:
+        if self._perturb is None or self.ik is None:
+            return
+        if action == "rotate" and not self.ik.track_orientation:
+            return
+        h = RENDER_SIZE[1]
+        mujoco.mjv_movePerturb(self.sim.model, self.sim.data, _DRAG_ACTIONS[action],
+                               dx / h, dy / h, self.renderer.scene, self._perturb)
+        self.ik.set_target_quat(self._perturb.refpos, self._perturb.refquat)
+        pos, _, rpy = self.ik.target_pose()
+        self.gui.set_ik_target(pos, rpy)
+
+    def release_in_view(self) -> None:
+        self._perturb = None
+
+    # ---------- IK mode ----------
+
+    def toggle_mode(self) -> None:
+        if self.sim is None:
+            return
+        if not self.ik_mode and self.ik is None:
+            self._message = "IK mode needs a body or site moved by hinge/slide joints."
+            return
+        if self._message.startswith("IK mode needs"):
+            self._message = ""
+        self.ik_mode = not self.ik_mode
+        self.gui.set_mode(self.ik_mode)
+        if self.ik_mode:
+            self.snap_ik_target()
+
+    def snap_ik_target(self) -> None:
+        """Restart the IK from the robot's actual pose, with the target on the end-effector."""
+        if self.ik is None:
+            return
+        self.ik.sync_from(self.sim.data.qpos)
+        pos, rpy = self.ik.set_target_to_current()
+        reach = IK_RANGE_SCALE * self.sim.model.stat.extent
+        self.gui.set_ik_target(pos, rpy, [(p - reach, p + reach) for p in pos])
+
+    def set_ik_frame(self, label: str) -> None:
+        frame = next((f for f in self.ik.frames if f.label == label), None) if self.ik else None
+        if frame is not None:
+            self.ik.set_frame(frame)
+            self.gui.set_ik_orientation(self.ik.track_orientation)
+            self.snap_ik_target()
+
+    def set_ik_orientation(self, enabled: bool) -> None:
+        if self.ik is None:
+            return
+        self.ik.set_track_orientation(enabled)
+        self.gui.set_ik_orientation(enabled)
+        if enabled:
+            # Start from the current hand orientation, keeping the target position.
+            pos, _ = self.ik.target_matrix()
+            _, rpy = self.ik.current_pose()
+            self.ik.set_target(pos, rpy)
+            self.gui.set_ik_target(pos, rpy)
+
+    def set_ik_target(self, pos: list[float], rpy: list[float]) -> None:
+        if self.ik is not None:
+            self.ik.set_target(pos, rpy)
+
+    def _update_ik(self) -> None:
+        """Solve the IK and use its joint positions as the joint targets."""
+        q, pos_err, ori_err = self.ik.solve(self.sim.data.qpos)
+        for i, (j, v) in enumerate(zip(self.sim.joints, q)):
+            self.targets[i] = min(max(v, j.range[0]), j.range[1]) if j.limited else v
+        if not self.running:
+            self._apply_targets(set_actuated_qpos=True)
+            mujoco.mj_forward(self.sim.model, self.sim.data)
+        self.gui.set_joint_values(self.targets)
+        text = f"err {pos_err * 1000:.1f} mm"
+        if self.ik.track_orientation:
+            text += f", {np.degrees(ori_err):.1f} deg"
+        if pos_err > 0.005 or (self.ik.track_orientation and ori_err > 0.05):
+            text += "  (out of reach?)"
+        self.gui.set_ik_status(text)
+
+    def _draw_ik_marker(self) -> None:
+        """Draw the IK target as a sphere with RGB axes into the rendered scene."""
+        scene = self.renderer.scene
+        if scene.ngeom + 4 > scene.maxgeom:
+            return
+        pos, rot = self.ik.target_matrix()
+        size = 0.03 * self.sim.model.stat.extent
+        g = scene.geoms[scene.ngeom]
+        mujoco.mjv_initGeom(g, mujoco.mjtGeom.mjGEOM_SPHERE, np.array([size * 0.4, 0, 0]),
+                            pos, np.eye(3).ravel(), np.array([1, 0.2, 0.8, 0.6], dtype=np.float32))
+        scene.ngeom += 1
+        if not self.ik.track_orientation:
+            return
+        for axis, rgba in enumerate(([1, 0, 0, 1], [0, 1, 0, 1], [0, 0, 1, 1])):
+            g = scene.geoms[scene.ngeom]
+            mujoco.mjv_initGeom(g, mujoco.mjtGeom.mjGEOM_CAPSULE, np.zeros(3), np.zeros(3),
+                                np.eye(3).ravel(), np.array(rgba, dtype=np.float32))
+            mujoco.mjv_connector(g, mujoco.mjtGeom.mjGEOM_CAPSULE, size * 0.08,
+                                 pos, pos + rot[:, axis] * size * 3)
+            scene.ngeom += 1
 
     # ---------- simulation ----------
 
@@ -177,14 +352,19 @@ class SimulatorCore:
             self._load_now(path)
         if self.sim is None:
             return
+        if self.ik_mode:
+            self._update_ik()
         if self.running:
             self._step()
-        self.renderer.update_scene(self.sim.data, camera=self.camera)
+        self.renderer.update_scene(self.sim.data, camera=self.camera, scene_option=self.vis_option)
+        if self.ik_mode:
+            self._draw_ik_marker()
         self.gui.update_frame(self.renderer.render())
         state = "running" if self.running else "paused"
+        mode = "IK" if self.ik_mode else "joint"
         self.gui.set_status(
             f"Model: {self.sim.path.name}\n"
-            f"State: {state}   t = {self.sim.data.time:.3f} s\n"
+            f"State: {state}   Mode: {mode}   t = {self.sim.data.time:.3f} s\n"
             f"Joints: {len(self.sim.joints)}   Actuators: {self.sim.model.nu}"
             + (f"\n\n{self._message}" if self._message else "")
         )

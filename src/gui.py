@@ -25,6 +25,20 @@ class GuiCallbacks:
     on_exit: Callable[[], None]
     on_joint_change: Callable[[int, float], None]  # (joint index, value)
     on_camera: Callable[[str, float, float], None]  # (action, dx, dy), dx/dy in pixels
+    # Mouse press on the 3D view: (button "left"/"right", relx, rely), with relx/rely in
+    # [0, 1] from the image's bottom-left corner (MuJoCo's convention). Return True if
+    # the press grabbed the robot; the drag then goes to on_view_drag, not the camera.
+    on_view_press: Callable[[str, float, float], bool]
+    on_view_drag: Callable[[str, float, float], None]  # ("move" | "move_h" | "rotate", dx, dy)
+    on_view_release: Callable[[], None]
+    on_mode_toggle: Callable[[], None]  # Joint <-> IK button; core answers with set_mode()
+    on_ik_frame: Callable[[str], None]  # end-effector label chosen in the combo
+    on_ik_orientation: Callable[[bool], None]  # "Track orientation" checkbox
+    on_ik_target: Callable[[list[float], list[float]], None]  # (xyz in m, rpy in rad)
+    on_ik_snap: Callable[[], None]  # "Target = current EE" button
+
+
+IK_AXES = ("X", "Y", "Z", "Roll", "Pitch", "Yaw")  # first three in m, last three angles
 
 
 class SimulatorGUI:
@@ -49,7 +63,13 @@ class SimulatorGUI:
         self._joints: Sequence = []
         self._values: list[float] = []
         self._use_degrees = False
+        self._ik_mode = False
+        # IK target as [x, y, z, roll, pitch, yaw] in model units (m, rad).
+        self._ik_pose = [0.0] * 6
+        self._ik_pos_range = [(-1.0, 1.0)] * 3
+        self._ik_widgets: list[tuple[int | str, int | str]] = []  # (slider, input) per axis
         self._last_mouse: tuple[float, float] | None = None
+        self._drag: tuple[str, int] | None = None  # ("camera" | "grab", mouse button)
 
     # ---------- lifecycle ----------
 
@@ -89,9 +109,14 @@ class SimulatorGUI:
                     self._build_control_panel()
                 with dpg.child_window(border=False):
                     dpg.add_image("sim_texture", tag="sim_image")
-                    dpg.add_text("Left drag: rotate   Right drag: pan   Wheel: zoom", color=(150, 150, 150))
+                    dpg.add_text("Drag robot: move it with IK (Shift: horizontal, right drag: rotate)\n"
+                                 "Drag background: left rotates, right pans, wheel zooms",
+                                 color=(150, 150, 150))
 
         with dpg.handler_registry():
+            # Registered before the move handler so a press is handled first.
+            dpg.add_mouse_click_handler(callback=self._on_mouse_click)
+            dpg.add_mouse_release_handler(callback=self._on_mouse_release)
             dpg.add_mouse_move_handler(callback=self._on_mouse_move)
             dpg.add_mouse_wheel_handler(callback=self._on_mouse_wheel)
 
@@ -115,8 +140,29 @@ class SimulatorGUI:
         dpg.add_text("No model loaded", tag="status_text", wrap=self.PANEL_WIDTH - 10)
         dpg.add_separator()
         with dpg.group(horizontal=True):
-            dpg.add_text("Joint control")
+            dpg.add_button(label="Mode: Joint", tag="mode_button", width=120,
+                           callback=lambda: self.cb.on_mode_toggle())
             dpg.add_button(label="Unit: rad", tag="unit_button", callback=self._on_toggle_unit)
+
+        with dpg.group(tag="ik_group", show=False):
+            dpg.add_text("End-effector IK")
+            dpg.add_combo([], tag="ik_frame_combo", width=-1,
+                          callback=lambda s, label: self.cb.on_ik_frame(label))
+            dpg.add_checkbox(label="Track orientation", tag="ik_orient_check",
+                             callback=lambda s, v: self.cb.on_ik_orientation(v))
+            for k, axis in enumerate(IK_AXES):
+                with dpg.group(horizontal=True):
+                    dpg.add_text(f"{axis:<5}")
+                    slider = dpg.add_slider_float(width=230, callback=self._on_ik_widget, user_data=k)
+                    box = dpg.add_input_float(width=100, step=0, on_enter=True,
+                                              callback=self._on_ik_widget, user_data=k)
+                self._ik_widgets.append((slider, box))
+            with dpg.group(horizontal=True):
+                dpg.add_button(label="Target = current EE", callback=lambda: self.cb.on_ik_snap())
+                dpg.add_text("", tag="ik_status")
+            dpg.add_separator()
+
+        dpg.add_text("Joint control", tag="joint_title")
         with dpg.child_window(tag="joint_panel", border=True):
             dpg.add_text("Load a model to create joint controls.")
 
@@ -167,6 +213,7 @@ class SimulatorGUI:
                 )
             self._joint_widgets.append((label, slider, box))
             self._refresh_joint(i)
+        self._apply_joint_lock()
 
     def set_joint_values(self, values: Sequence[float]) -> None:
         """Show joint values given in model units (rad / m)."""
@@ -204,6 +251,7 @@ class SimulatorGUI:
         dpg.configure_item("unit_button", label="Unit: deg" if self._use_degrees else "Unit: rad")
         for i in range(len(self._joints)):
             self._refresh_joint(i)
+        self._refresh_ik()
 
     def _set_from_display(self, i: int, shown: float) -> None:
         """Take a value typed or dragged in display units, clamp it and send it on."""
@@ -211,6 +259,69 @@ class SimulatorGUI:
         self._values[i] = min(max(shown / self._scale(i), lo), hi)
         self._refresh_joint(i, value_only=True)
         self.cb.on_joint_change(i, self._values[i])
+
+    # ---------- control mode and IK ----------
+
+    def set_mode(self, ik: bool) -> None:
+        """Show the IK panel and lock the joint sliders (ik=True), or go back to joint control."""
+        self._ik_mode = ik
+        dpg.configure_item("mode_button", label="Mode: IK" if ik else "Mode: Joint")
+        dpg.configure_item("ik_group", show=ik)
+        dpg.set_value("joint_title", "Joint control (driven by IK)" if ik else "Joint control")
+        self._apply_joint_lock()
+
+    def _apply_joint_lock(self) -> None:
+        for _, slider, box in self._joint_widgets:
+            dpg.configure_item(slider, enabled=not self._ik_mode)
+            dpg.configure_item(box, enabled=not self._ik_mode)
+
+    def set_ik_frames(self, labels: Sequence[str], selected: str | None) -> None:
+        dpg.configure_item("ik_frame_combo", items=list(labels))
+        dpg.set_value("ik_frame_combo", selected or "")
+
+    def set_ik_orientation(self, enabled: bool) -> None:
+        dpg.set_value("ik_orient_check", enabled)
+        for k in range(3, 6):
+            for item in self._ik_widgets[k]:
+                dpg.configure_item(item, enabled=enabled)
+
+    def set_ik_target(self, pos: Sequence[float], rpy: Sequence[float],
+                      pos_range: Sequence[tuple[float, float]] | None = None) -> None:
+        """Show an IK target given in model units (m, rad)."""
+        self._ik_pose = [float(v) for v in (*pos, *rpy)]
+        if pos_range is not None:
+            self._ik_pos_range = [tuple(r) for r in pos_range]
+        self._refresh_ik()
+
+    def set_ik_status(self, text: str) -> None:
+        dpg.set_value("ik_status", text)
+
+    def _ik_scale(self, k: int) -> float:
+        return 180.0 / math.pi if k >= 3 and self._use_degrees else 1.0
+
+    def _ik_limits(self, k: int) -> tuple[float, float]:
+        return self._ik_pos_range[k] if k < 3 else (-math.pi, math.pi)
+
+    def _refresh_ik(self) -> None:
+        for k, (slider, box) in enumerate(self._ik_widgets):
+            sc = self._ik_scale(k)
+            lo, hi = self._ik_limits(k)
+            fmt = ("%.1f", "%.2f") if sc != 1.0 else ("%.3f", "%.4f")
+            dpg.configure_item(slider, min_value=lo * sc, max_value=hi * sc, format=fmt[0])
+            dpg.configure_item(box, format=fmt[1])
+            dpg.set_value(slider, self._ik_pose[k] * sc)
+            dpg.set_value(box, self._ik_pose[k] * sc)
+
+    def _on_ik_widget(self, sender, shown, k) -> None:
+        value = shown / self._ik_scale(k)
+        if k < 3:
+            lo, hi = self._ik_limits(k)
+            value = min(max(value, lo), hi)
+        else:  # wrap angles into [-pi, pi]
+            value = math.remainder(value, 2 * math.pi)
+        self._ik_pose[k] = value
+        self._refresh_ik()
+        self.cb.on_ik_target(self._ik_pose[:3], self._ik_pose[3:])
 
     # ---------- widget callbacks ----------
 
@@ -225,15 +336,42 @@ class SimulatorGUI:
     def _on_input(self, sender, value, index) -> None:
         self._set_from_display(index, value)
 
+    def _on_mouse_click(self, sender, button) -> None:
+        if button not in (dpg.mvMouseButton_Left, dpg.mvMouseButton_Right):
+            return
+        if not dpg.is_item_hovered("sim_image") or self._drag is not None:
+            return
+        rx, ry = dpg.get_item_rect_min("sim_image")
+        mx, my = dpg.get_mouse_pos(local=False)
+        relx = (mx - rx) / self.render_w
+        rely = 1.0 - (my - ry) / self.render_h
+        name = "left" if button == dpg.mvMouseButton_Left else "right"
+        grabbed = self.cb.on_view_press(name, relx, rely)
+        self._drag = ("grab" if grabbed else "camera", button)
+
+    def _on_mouse_release(self, sender, button) -> None:
+        if self._drag is not None and self._drag[1] == button:
+            if self._drag[0] == "grab":
+                self.cb.on_view_release()
+            self._drag = None
+
     def _on_mouse_move(self, sender, pos) -> None:
         last, self._last_mouse = self._last_mouse, (pos[0], pos[1])
-        if last is None or not dpg.is_item_hovered("sim_image"):
+        if last is None or self._drag is None:
+            return
+        kind, button = self._drag
+        if not dpg.is_mouse_button_down(button):  # release happened outside the window
+            self._on_mouse_release(None, button)
             return
         dx, dy = pos[0] - last[0], pos[1] - last[1]
-        if dpg.is_mouse_button_down(dpg.mvMouseButton_Left):
-            self.cb.on_camera("rotate", dx, dy)
-        elif dpg.is_mouse_button_down(dpg.mvMouseButton_Right):
-            self.cb.on_camera("pan", dx, dy)
+        right = button == dpg.mvMouseButton_Right
+        if kind == "camera":
+            self.cb.on_camera("pan" if right else "rotate", dx, dy)
+        elif right:
+            self.cb.on_view_drag("rotate", dx, dy)
+        else:
+            shift = dpg.is_key_down(dpg.mvKey_LShift) or dpg.is_key_down(dpg.mvKey_RShift)
+            self.cb.on_view_drag("move_h" if shift else "move", dx, dy)
 
     def _on_mouse_wheel(self, sender, delta) -> None:
         if dpg.is_item_hovered("sim_image"):
