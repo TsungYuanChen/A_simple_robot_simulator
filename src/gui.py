@@ -36,6 +36,10 @@ class GuiCallbacks:
     on_ik_orientation: Callable[[bool], None]  # "Track orientation" checkbox
     on_ik_target: Callable[[list[float], list[float]], None]  # (xyz in m, rpy in rad)
     on_ik_snap: Callable[[], None]  # "Target = current EE" button
+    on_rec: Callable[[], None]  # record the current pose as a waypoint
+    on_play: Callable[[float, bool], None]  # Play/Stop button: (seconds per move, loop)
+    on_wp_delete: Callable[[int], None]  # delete waypoint (0-based index)
+    on_wp_clear: Callable[[], None]
 
 
 IK_AXES = ("X", "Y", "Z", "Roll", "Pitch", "Yaw")  # first three in m, last three angles
@@ -70,6 +74,10 @@ class SimulatorGUI:
         self._ik_widgets: list[tuple[int | str, int | str]] = []  # (slider, input) per axis
         self._last_mouse: tuple[float, float] | None = None
         self._drag: tuple[str, int] | None = None  # ("camera" | "grab", mouse button)
+        self._waypoints: Sequence = []  # recorder.Waypoint-like, shown in the Record tab
+        self._wp_selected: int | None = None
+        self._wp_rows: list[int | str] = []  # selectable per table row
+        self._playing = False
 
     # ---------- lifecycle ----------
 
@@ -138,11 +146,18 @@ class SimulatorGUI:
             dpg.add_button(label="Reset", callback=lambda: self.cb.on_reset())
             dpg.add_button(label="Exit", callback=lambda: self.cb.on_exit())
         dpg.add_text("No model loaded", tag="status_text", wrap=self.PANEL_WIDTH - 10)
-        dpg.add_separator()
         with dpg.group(horizontal=True):
-            dpg.add_button(label="Mode: Joint", tag="mode_button", width=120,
-                           callback=lambda: self.cb.on_mode_toggle())
+            dpg.add_text("Angle unit")
             dpg.add_button(label="Unit: rad", tag="unit_button", callback=self._on_toggle_unit)
+        with dpg.tab_bar():
+            with dpg.tab(label="Control"):
+                self._build_control_tab()
+            with dpg.tab(label="Record"):
+                self._build_record_tab()
+
+    def _build_control_tab(self) -> None:
+        dpg.add_button(label="Mode: Joint", tag="mode_button", width=120,
+                       callback=lambda: self.cb.on_mode_toggle())
 
         with dpg.group(tag="ik_group", show=False):
             dpg.add_text("End-effector IK")
@@ -165,6 +180,26 @@ class SimulatorGUI:
         dpg.add_text("Joint control", tag="joint_title")
         with dpg.child_window(tag="joint_panel", border=True):
             dpg.add_text("Load a model to create joint controls.")
+
+    def _build_record_tab(self) -> None:
+        dpg.add_text("Waypoints: end-effector pose + joint positions", wrap=self.PANEL_WIDTH - 10)
+        with dpg.group(horizontal=True):
+            dpg.add_button(label="Rec", width=60, callback=lambda: self.cb.on_rec())
+            dpg.add_button(label="Play", tag="play_button", width=60, callback=self._on_play)
+            dpg.add_button(label="Delete", callback=self._on_wp_delete)
+            dpg.add_button(label="Clear", callback=lambda: self.cb.on_wp_clear())
+        with dpg.group(horizontal=True):
+            dpg.add_text("Time per move (s)")
+            dpg.add_input_float(tag="move_time", default_value=1.0, width=90, step=0.1,
+                                min_value=0.05, min_clamped=True, format="%.2f")
+            dpg.add_checkbox(label="Loop", tag="play_loop")
+        dpg.add_text("No waypoints yet. Pose the robot, then press Rec.", tag="play_status",
+                     wrap=self.PANEL_WIDTH - 10)
+        dpg.add_text("Click a row to select it (for Delete).", color=(150, 150, 150))
+        # One row per waypoint: EE pose, then every joint. Scrolls sideways for many joints.
+        dpg.add_table(tag="wp_table", header_row=True, scrollX=True, scrollY=True,
+                      borders_innerV=True, borders_outerH=True, borders_outerV=True,
+                      row_background=True, policy=dpg.mvTable_SizingFixedFit, height=-1)
 
     def is_running(self) -> bool:
         return dpg.is_dearpygui_running()
@@ -252,6 +287,7 @@ class SimulatorGUI:
         for i in range(len(self._joints)):
             self._refresh_joint(i)
         self._refresh_ik()
+        self.set_waypoints(self._waypoints)
 
     def _set_from_display(self, i: int, shown: float) -> None:
         """Take a value typed or dragged in display units, clamp it and send it on."""
@@ -271,9 +307,10 @@ class SimulatorGUI:
         self._apply_joint_lock()
 
     def _apply_joint_lock(self) -> None:
+        locked = self._ik_mode or self._playing
         for _, slider, box in self._joint_widgets:
-            dpg.configure_item(slider, enabled=not self._ik_mode)
-            dpg.configure_item(box, enabled=not self._ik_mode)
+            dpg.configure_item(slider, enabled=not locked)
+            dpg.configure_item(box, enabled=not locked)
 
     def set_ik_frames(self, labels: Sequence[str], selected: str | None) -> None:
         dpg.configure_item("ik_frame_combo", items=list(labels))
@@ -322,6 +359,75 @@ class SimulatorGUI:
         self._ik_pose[k] = value
         self._refresh_ik()
         self.cb.on_ik_target(self._ik_pose[:3], self._ik_pose[3:])
+
+    # ---------- record / play ----------
+
+    def set_waypoints(self, waypoints: Sequence) -> None:
+        """Show recorded waypoints (each with .joints, .ee_pos, .ee_rpy in model units)
+        as a table: one row per waypoint."""
+        self._waypoints = list(waypoints)
+        if self._wp_selected is not None and self._wp_selected >= len(self._waypoints):
+            self._wp_selected = len(self._waypoints) - 1 if self._waypoints else None
+
+        dpg.delete_item("wp_table", children_only=True)
+        angle = "deg" if self._use_degrees else "rad"
+        headers = ["#", "X (m)", "Y (m)", "Z (m)", f"Roll ({angle})", f"Pitch ({angle})", f"Yaw ({angle})"]
+        headers += [f"{j.name} ({self._display_unit_for(j)})" for j in self._joints]
+        for h in headers:
+            dpg.add_table_column(label=h, parent="wp_table")
+
+        self._wp_rows = []
+        for i, w in enumerate(self._waypoints):
+            with dpg.table_row(parent="wp_table"):
+                row = dpg.add_selectable(label=str(i + 1), span_columns=True,
+                                         default_value=(i == self._wp_selected),
+                                         callback=self._on_wp_row, user_data=i)
+                self._wp_rows.append(row)
+                if w.ee_pos is not None:
+                    for v in w.ee_pos:
+                        dpg.add_text(f"{v:.4f}")
+                    for v in w.ee_rpy:
+                        dpg.add_text(self._angle(v))
+                else:
+                    for _ in range(6):
+                        dpg.add_text("-")
+                for joint, v in zip(self._joints, w.joints):
+                    dpg.add_text(self._angle(v) if joint.unit == "rad" else f"{v:.4f}")
+
+        if not self._playing:
+            n = len(self._waypoints)
+            dpg.set_value("play_status", f"{n} waypoint(s)." if n
+                          else "No waypoints yet. Pose the robot, then press Rec.")
+
+    def set_playing(self, playing: bool, text: str = "") -> None:
+        if playing != self._playing:
+            self._playing = playing
+            dpg.configure_item("play_button", label="Stop" if playing else "Play")
+            self._apply_joint_lock()
+        if text:
+            dpg.set_value("play_status", text)
+
+    def highlight_waypoint(self, index: int | None) -> None:
+        """Mark the row of the waypoint being played (or selected)."""
+        self._wp_selected = index
+        for i, row in enumerate(self._wp_rows):
+            dpg.set_value(row, i == index)
+
+    def _angle(self, v: float) -> str:
+        return f"{math.degrees(v):.1f}" if self._use_degrees else f"{v:.3f}"
+
+    def _display_unit_for(self, joint) -> str:
+        return ("deg" if self._use_degrees else "rad") if joint.unit == "rad" else joint.unit
+
+    def _on_wp_row(self, sender, value, index) -> None:
+        self.highlight_waypoint(index if value else None)
+
+    def _on_play(self) -> None:
+        self.cb.on_play(dpg.get_value("move_time"), dpg.get_value("play_loop"))
+
+    def _on_wp_delete(self) -> None:
+        if self._wp_selected is not None:
+            self.cb.on_wp_delete(self._wp_selected)
 
     # ---------- widget callbacks ----------
 

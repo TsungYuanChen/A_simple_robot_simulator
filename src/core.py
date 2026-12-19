@@ -22,6 +22,7 @@ import numpy as np
 from gui import GuiCallbacks, SimulatorGUI
 from ik_controller import IKController
 from model_loader import LoadedModel, ModelLoader
+from recorder import Player, Waypoint
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 MODEL_DIR = PROJECT_ROOT / "model"
@@ -62,6 +63,10 @@ class SimulatorCore:
                 on_ik_orientation=self.set_ik_orientation,
                 on_ik_target=self.set_ik_target,
                 on_ik_snap=self.snap_ik_target,
+                on_rec=self.record_waypoint,
+                on_play=self.toggle_play,
+                on_wp_delete=self.delete_waypoint,
+                on_wp_clear=self.clear_waypoints,
             ),
             render_size=RENDER_SIZE,
             model_dir=MODEL_DIR,
@@ -80,6 +85,10 @@ class SimulatorCore:
         self._message = ""  # extra status line, e.g. the last load error
         self.ik: IKController | None = None
         self.ik_mode = False  # True: joint targets come from the IK, not the sliders
+        self.waypoints: list[Waypoint] = []
+        self.player: Player | None = None  # set while a recording plays back
+        self._play_start = 0.0
+        self._play_index = -1
 
     # ---------- GUI actions ----------
 
@@ -112,8 +121,12 @@ class SimulatorCore:
         self.sim = sim
         self.ik_mode = False
         self._perturb = None
+        self.player = None
+        self.waypoints = []  # recorded joint positions only fit the model they came from
         self.gui.set_mode(False)
+        self.gui.set_playing(False)
         self.gui.set_joints(sim.joints)
+        self.gui.set_waypoints(self.waypoints)
         self._setup_ik()
         self.reset()
 
@@ -142,6 +155,8 @@ class SimulatorCore:
     def reset(self) -> None:
         if self.sim is None:
             return
+        if self.player is not None:
+            self.stop_playback("Stopped by Reset.")
         m, d = self.sim.model, self.sim.data
         if m.nkey > 0:
             mujoco.mj_resetDataKeyframe(m, d, 0)
@@ -162,7 +177,7 @@ class SimulatorCore:
         self.gui.stop()
 
     def set_joint_target(self, index: int, value: float) -> None:
-        if self.sim is None or self.ik_mode:
+        if self.sim is None or self.ik_mode or self.player is not None:
             return
         self.targets[index] = value
         if not self.running:
@@ -176,12 +191,74 @@ class SimulatorCore:
         h = RENDER_SIZE[1]
         mujoco.mjv_moveCamera(self.sim.model, _CAMERA_ACTIONS[action], dx / h, dy / h, self.camera)
 
+    # ---------- record / play ----------
+
+    def record_waypoint(self) -> None:
+        """Store the current joint targets and the end-effector pose they give."""
+        if self.sim is None or self.player is not None:
+            return
+        joints = tuple(float(v) for v in self.targets)
+        if self.ik is not None:
+            pos, rpy = self.ik.pose_for_joints(self.sim.data.qpos, joints)
+            wp = Waypoint(joints, self.ik.frame.label, tuple(pos.tolist()), tuple(rpy.tolist()))
+        else:
+            wp = Waypoint(joints)
+        self.waypoints.append(wp)
+        self.gui.set_waypoints(self.waypoints)
+        self.gui.highlight_waypoint(len(self.waypoints) - 1)
+
+    def delete_waypoint(self, index: int) -> None:
+        if self.player is None and 0 <= index < len(self.waypoints):
+            del self.waypoints[index]
+            self.gui.set_waypoints(self.waypoints)
+
+    def clear_waypoints(self) -> None:
+        if self.player is None:
+            self.waypoints = []
+            self.gui.set_waypoints(self.waypoints)
+
+    def toggle_play(self, move_time: float, loop: bool) -> None:
+        """Play button: start playback from the current pose, or stop it."""
+        if self.sim is None:
+            return
+        if self.player is not None:
+            self.stop_playback("Stopped.")
+            return
+        if not self.waypoints:
+            self.gui.set_playing(False, "Record at least one waypoint first.")
+            return
+        self.player = Player(self.targets, self.waypoints, move_time, loop)
+        self._play_start = time.perf_counter()
+        self._play_index = -1
+        self.gui.set_playing(True)
+
+    def stop_playback(self, text: str) -> None:
+        self.player = None
+        self.gui.set_playing(False, text)
+        if self.ik_mode:
+            self.snap_ik_target(from_targets=True)  # continue IK from the last played pose
+
+    def _update_playback(self) -> None:
+        q, index, done = self.player.sample(time.perf_counter() - self._play_start)
+        self.targets = [float(v) for v in q]
+        if not self.running:
+            self._apply_targets(set_actuated_qpos=True)
+            mujoco.mj_forward(self.sim.model, self.sim.data)
+        self.gui.set_joint_values(self.targets)
+        if index != self._play_index:
+            self._play_index = index
+            self.gui.highlight_waypoint(index)
+            loop = "  (loop)" if self.player.loop else ""
+            self.gui.set_playing(True, f"Playing: moving to #{index + 1} of {len(self.waypoints)}{loop}")
+        if done:
+            self.stop_playback(f"Finished: played {len(self.waypoints)} waypoint(s).")
+
     # ---------- dragging the robot in the 3D view ----------
 
     def grab_in_view(self, button: str, relx: float, rely: float) -> bool:
         """Mouse press on the view. If it hits a body the IK can move, make that
         body the end-effector (entering IK mode if needed) and start a drag."""
-        if self.sim is None or self.renderer is None or self.ik is None:
+        if self.sim is None or self.renderer is None or self.ik is None or self.player is not None:
             return False
         m, d = self.sim.model, self.sim.data
         w, h = RENDER_SIZE
@@ -242,11 +319,20 @@ class SimulatorCore:
         if self.ik_mode:
             self.snap_ik_target()
 
-    def snap_ik_target(self) -> None:
-        """Restart the IK from the robot's actual pose, with the target on the end-effector."""
+    def snap_ik_target(self, from_targets: bool = False) -> None:
+        """Restart the IK with the target on the end-effector.
+
+        Starts from the robot's actual pose, or with from_targets from the
+        commanded joint targets (while physics runs, the robot lags behind
+        them, and snapping to the lagging pose would make it stop short).
+        """
         if self.ik is None:
             return
-        self.ik.sync_from(self.sim.data.qpos)
+        qpos = self.sim.data.qpos.copy()
+        if from_targets:
+            for j, v in zip(self.sim.joints, self.targets):
+                qpos[j.qpos_adr] = v
+        self.ik.sync_from(qpos)
         pos, rpy = self.ik.set_target_to_current()
         reach = IK_RANGE_SCALE * self.sim.model.stat.extent
         self.gui.set_ik_target(pos, rpy, [(p - reach, p + reach) for p in pos])
@@ -352,12 +438,14 @@ class SimulatorCore:
             self._load_now(path)
         if self.sim is None:
             return
-        if self.ik_mode:
+        if self.player is not None:
+            self._update_playback()
+        elif self.ik_mode:
             self._update_ik()
         if self.running:
             self._step()
         self.renderer.update_scene(self.sim.data, camera=self.camera, scene_option=self.vis_option)
-        if self.ik_mode:
+        if self.ik_mode and self.player is None:
             self._draw_ik_marker()
         self.gui.update_frame(self.renderer.render())
         state = "running" if self.running else "paused"

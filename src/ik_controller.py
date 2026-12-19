@@ -53,6 +53,7 @@ class IKController:
         self.constraints = [mink.DofFreezingTask(model, frozen)] if frozen else []
         self._uncontrolled_qpos = _uncontrolled_qpos(model, joints)
 
+        self._fk_data = mujoco.MjData(model)  # scratch data for pose_for_joints()
         self.frame: EEFrame | None = None
         self.track_orientation = False
         self.task: mink.FrameTask | None = None
@@ -178,6 +179,22 @@ class IKController:
             ancestors.add(b)
             b = int(self.model.body_parentid[b])
         return sum(1 for j in self.joints if self.model.jnt_bodyid[j.joint_id] in ancestors)
+
+    def pose_for_joints(self, qpos: np.ndarray, joint_values) -> tuple[np.ndarray, np.ndarray]:
+        """End-effector (position, roll-pitch-yaw) in world frame if the joints were at
+        `joint_values` (other DOFs, e.g. a floating base, taken from `qpos`).
+        Uses scratch data, so the simulation is not touched."""
+        d = self._fk_data
+        d.qpos[:] = qpos
+        for j, v in zip(self.joints, joint_values):
+            d.qpos[j.qpos_adr] = v
+        mujoco.mj_kinematics(self.model, d)
+        if self.frame.frame_type == "site":
+            pos, mat = d.site(self.frame.name).xpos, d.site(self.frame.name).xmat
+        else:
+            pos, mat = d.body(self.frame.name).xpos, d.body(self.frame.name).xmat
+        rpy = mink.SO3.from_matrix(mat.reshape(3, 3)).as_rpy_radians()
+        return pos.copy(), np.array(rpy)
 
     def frame_world_pos(self, data: mujoco.MjData, frame: EEFrame) -> np.ndarray:
         """Position of a frame in the simulation (not the IK's own pose)."""

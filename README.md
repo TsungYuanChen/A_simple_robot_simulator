@@ -15,6 +15,7 @@ A desktop robot simulator that uses [MuJoCo](https://github.com/google-deepmind/
 - **Joint mode:** one slider and one text box per joint, created automatically from the model. Angles can be shown in radians or degrees.
 - **IK mode:** move the end-effector to a target position and orientation, and the joint angles are solved automatically.
 - **Drag in the 3D view:** click a robot link and drag it; IK moves the rest of the robot.
+- **Record and play:** save poses as waypoints (end-effector pose + joint positions) and play the whole motion back.
 - Includes a sample arm (`model/simple_arm.xml`) and the [MuJoCo Menagerie](https://github.com/google-deepmind/mujoco_menagerie) robot collection as a git submodule.
 
 ### Requirements
@@ -71,6 +72,17 @@ uv run src/core.py model/mujoco_menagerie/universal_robots_ur5e/scene.xml
 - The joint sliders are read-only in IK mode and show the solved joint angles.
 - The pink sphere in the 3D view is the target; the red, green and blue lines show its orientation.
 
+**Record tab (record and play back motions)**
+
+The left panel has two tabs: **Control** (joint and IK control) and **Record**.
+
+- Pose the robot (with sliders, IK, or by dragging it in the 3D view), then press **Rec** to save a waypoint. Each waypoint stores the joint positions and the end-effector pose they give.
+- Waypoints are listed in a table: number, end-effector X / Y / Z and Roll / Pitch / Yaw, then each joint. The table scrolls sideways when there are many joints.
+- **Play** moves the robot from its current pose through every waypoint in order. While playing, the button becomes **Stop** and the table highlights the waypoint being moved to.
+- **Time per move (s)** sets how long each move takes. **Loop** repeats the motion until you press Stop.
+- Click a row to select it, then press **Delete** to remove it. **Clear** removes all waypoints.
+- Recordings are kept in memory only. They are cleared when you load another model or close the app.
+
 **Mouse in the 3D view**
 
 | Action | Result |
@@ -92,6 +104,7 @@ src/
   gui.py            Dear PyGui interface (no MuJoCo code)
   model_loader.py   Loads models and lists the controllable joints
   ik_controller.py  End-effector IK with mink
+  recorder.py       Waypoint recording and playback
 model/
   simple_arm.xml    Sample 3-joint arm
   mujoco_menagerie/ MuJoCo Menagerie robots (git submodule)
@@ -124,6 +137,7 @@ tools/              Shared helper tools
 - **Joint mode（關節模式）**：依照模型自動為每個關節產生一個滑桿和一個文字框，角度可以用弧度或角度顯示。
 - **IK mode（IK 模式）**：指定末端的目標位置和姿態，關節角度會自動求解。
 - **在 3D 畫面拖曳**：點住機器人的某個部位拖動，其他部分由 IK 自動跟著動。
+- **記錄與回放**：把姿態存成 waypoint（末端位姿＋關節角度），再回放整組動作。
 - 內附範例手臂（`model/simple_arm.xml`），並以 git submodule 形式收錄 [MuJoCo Menagerie](https://github.com/google-deepmind/mujoco_menagerie) 機器人模型庫。
 
 ### 系統需求
@@ -180,6 +194,17 @@ uv run src/core.py model/mujoco_menagerie/universal_robots_ur5e/scene.xml
 - IK 模式下關節滑桿是唯讀的，只顯示解出來的關節角度。
 - 3D 畫面中的粉紅球是目標點，紅、綠、藍線是目標姿態。
 
+**Record 分頁（記錄與回放動作）**
+
+左側面板有兩個分頁：**Control**（關節和 IK 控制）和 **Record**。
+
+- 先擺好機器人的姿態（用滑桿、IK，或直接在 3D 畫面拖動），再按 **Rec** 存成一個 waypoint。每個 waypoint 會記錄關節角度，以及這組角度對應的末端位姿。
+- 記錄的位置會以表格列出：編號、末端 X / Y / Z 和 Roll / Pitch / Yaw，後面是每個關節的角度。關節多時表格可以左右捲動。
+- **Play** 會讓機器人從目前的姿態出發，依序移動到每個 waypoint。播放時按鈕會變成 **Stop**，表格會標示正在移向的 waypoint。
+- **Time per move (s)** 設定每段移動的時間；勾選 **Loop** 會一直循環播放，直到按 Stop。
+- 點表格的某一列選取它，再按 **Delete** 刪除；**Clear** 會刪除全部 waypoint。
+- 記錄只存在記憶體中，載入其他模型或關閉程式後就會清除。
+
 **3D 畫面滑鼠操作**
 
 | 操作 | 效果 |
@@ -201,6 +226,7 @@ src/
   gui.py            Dear PyGui 介面（不含 MuJoCo 程式碼）
   model_loader.py   載入模型並列出可控制的關節
   ik_controller.py  使用 mink 的末端 IK
+  recorder.py       waypoint 的記錄與回放
 model/
   simple_arm.xml    3 關節範例手臂
   mujoco_menagerie/ MuJoCo Menagerie 機器人模型（git submodule）
