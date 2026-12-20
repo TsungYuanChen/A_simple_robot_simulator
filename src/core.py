@@ -14,6 +14,7 @@ if sys.platform == "darwin":
     os.environ.setdefault("MUJOCO_GL", "cgl")
 
 import time
+from collections import deque
 from pathlib import Path
 
 import mujoco
@@ -28,6 +29,8 @@ PROJECT_ROOT = Path(__file__).resolve().parent.parent
 MODEL_DIR = PROJECT_ROOT / "model"
 RENDER_SIZE = (800, 600)  # width, height
 MAX_STEP_WALL_TIME = 0.05  # s; caps catch-up stepping after a slow frame
+TRAIL_MAX_POINTS = 1000  # oldest trail points are dropped beyond this
+TRAIL_MIN_STEP = 0.002  # m; a new trail point is added after the EE moves this far
 IK_RANGE_SCALE = 0.75  # IK position sliders span EE position +/- this * model extent
 
 _DRAG_ACTIONS = {
@@ -67,6 +70,8 @@ class SimulatorCore:
                 on_play=self.toggle_play,
                 on_wp_delete=self.delete_waypoint,
                 on_wp_clear=self.clear_waypoints,
+                on_trail_toggle=self.toggle_trail,
+                on_trail_clear=self.clear_trail,
             ),
             render_size=RENDER_SIZE,
             model_dir=MODEL_DIR,
@@ -89,6 +94,8 @@ class SimulatorCore:
         self.player: Player | None = None  # set while a recording plays back
         self._play_start = 0.0
         self._play_index = -1
+        self.show_trail = False
+        self.trail: deque[np.ndarray] = deque(maxlen=TRAIL_MAX_POINTS)  # EE positions, world frame
 
     # ---------- GUI actions ----------
 
@@ -123,6 +130,7 @@ class SimulatorCore:
         self._perturb = None
         self.player = None
         self.waypoints = []  # recorded joint positions only fit the model they came from
+        self.trail.clear()
         self.gui.set_mode(False)
         self.gui.set_playing(False)
         self.gui.set_joints(sim.joints)
@@ -190,6 +198,43 @@ class SimulatorCore:
             return
         h = RENDER_SIZE[1]
         mujoco.mjv_moveCamera(self.sim.model, _CAMERA_ACTIONS[action], dx / h, dy / h, self.camera)
+
+    # ---------- end-effector trail ----------
+
+    def toggle_trail(self) -> None:
+        if self.sim is None:
+            return
+        if not self.show_trail and self.ik is None:
+            self._message = "The trail needs an end-effector (a body or site moved by the joints)."
+            return
+        if self._message.startswith("The trail needs"):
+            self._message = ""
+        self.show_trail = not self.show_trail
+        self.gui.set_trail(self.show_trail)
+
+    def clear_trail(self) -> None:
+        self.trail.clear()
+
+    def _update_trail(self) -> None:
+        """Add the end-effector's actual position when it has moved far enough.
+        Covers every way the robot moves: sliders, IK, dragging and playback."""
+        pos = self.ik.frame_world_pos(self.sim.data, self.ik.frame)
+        if not self.trail or np.linalg.norm(pos - self.trail[-1]) >= TRAIL_MIN_STEP:
+            self.trail.append(pos)
+
+    def _draw_trail(self) -> None:
+        """Draw the trail as connected lines, older segments fainter."""
+        scene = self.renderer.scene
+        n = len(self.trail) - 1
+        start = max(0, n - (scene.maxgeom - scene.ngeom - 8))  # leave room for the IK marker
+        points = list(self.trail)
+        for i in range(start, n):
+            g = scene.geoms[scene.ngeom]
+            alpha = 0.15 + 0.85 * (i + 1) / n
+            mujoco.mjv_initGeom(g, mujoco.mjtGeom.mjGEOM_LINE, np.zeros(3), np.zeros(3),
+                                np.eye(3).ravel(), np.array([1.0, 0.6, 0.0, alpha], dtype=np.float32))
+            mujoco.mjv_connector(g, mujoco.mjtGeom.mjGEOM_LINE, 3.0, points[i], points[i + 1])
+            scene.ngeom += 1
 
     # ---------- record / play ----------
 
@@ -275,6 +320,7 @@ class SimulatorCore:
             self.gui.set_mode(True)
         if frame != self.ik.frame:
             self.ik.set_frame(frame)
+            self.trail.clear()
             self.gui.set_ik_frames([f.label for f in self.ik.frames], frame.label)
             self.gui.set_ik_orientation(self.ik.track_orientation)
         self.snap_ik_target()
@@ -341,6 +387,7 @@ class SimulatorCore:
         frame = next((f for f in self.ik.frames if f.label == label), None) if self.ik else None
         if frame is not None:
             self.ik.set_frame(frame)
+            self.trail.clear()
             self.gui.set_ik_orientation(self.ik.track_orientation)
             self.snap_ik_target()
 
@@ -444,7 +491,11 @@ class SimulatorCore:
             self._update_ik()
         if self.running:
             self._step()
+        if self.show_trail and self.ik is not None:
+            self._update_trail()
         self.renderer.update_scene(self.sim.data, camera=self.camera, scene_option=self.vis_option)
+        if self.show_trail and self.ik is not None:
+            self._draw_trail()
         if self.ik_mode and self.player is None:
             self._draw_ik_marker()
         self.gui.update_frame(self.renderer.render())

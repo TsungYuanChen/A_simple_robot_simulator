@@ -16,6 +16,7 @@ A desktop robot simulator that uses [MuJoCo](https://github.com/google-deepmind/
 - **IK mode:** move the end-effector to a target position and orientation, and the joint angles are solved automatically.
 - **Drag in the 3D view:** click a robot link and drag it; IK moves the rest of the robot.
 - **Record and play:** save poses as waypoints (end-effector pose + joint positions) and play the whole motion back.
+- **End-effector trail:** show the path the end-effector has moved along, from any kind of control.
 - Includes a sample arm (`model/simple_arm.xml`) and the [MuJoCo Menagerie](https://github.com/google-deepmind/mujoco_menagerie) robot collection as a git submodule.
 
 ### Requirements
@@ -59,6 +60,8 @@ uv run src/core.py model/mujoco_menagerie/universal_robots_ur5e/scene.xml
 | Exit | Close the app |
 | Mode: Joint / Mode: IK | Switch between joint control and end-effector IK |
 | Unit: rad / Unit: deg | Show angles in radians or degrees |
+| Trail: Off / Trail: On | Show or hide the end-effector trail |
+| Clear trail | Erase the trail |
 
 **Joint mode:** drag a joint's slider, or type a value in its text box and press Enter. Hinge joints use radians or degrees, and slide joints use metres.
 
@@ -71,6 +74,8 @@ uv run src/core.py model/mujoco_menagerie/universal_robots_ur5e/scene.xml
 - The panel shows the IK error. "out of reach?" means the target cannot be reached.
 - The joint sliders are read-only in IK mode and show the solved joint angles.
 - The pink sphere in the 3D view is the target; the red, green and blue lines show its orientation.
+
+**End-effector trail:** with **Trail: On**, an orange line shows where the end-effector has moved, whether you drag it, use the sliders or IK, or play a recording. Older parts fade. The trail follows the end-effector's actual position in the simulation, keeps the last 1000 points, and is cleared when you change the end-effector or load another model.
 
 **Record tab (record and play back motions)**
 
@@ -138,6 +143,7 @@ tools/              Shared helper tools
 - **IK mode（IK 模式）**：指定末端的目標位置和姿態，關節角度會自動求解。
 - **在 3D 畫面拖曳**：點住機器人的某個部位拖動，其他部分由 IK 自動跟著動。
 - **記錄與回放**：把姿態存成 waypoint（末端位姿＋關節角度），再回放整組動作。
+- **末端軌跡**：顯示末端走過的路徑，任何操作方式都會記錄。
 - 內附範例手臂（`model/simple_arm.xml`），並以 git submodule 形式收錄 [MuJoCo Menagerie](https://github.com/google-deepmind/mujoco_menagerie) 機器人模型庫。
 
 ### 系統需求
@@ -181,6 +187,8 @@ uv run src/core.py model/mujoco_menagerie/universal_robots_ur5e/scene.xml
 | Exit | 關閉程式 |
 | Mode: Joint / Mode: IK | 切換關節控制和末端 IK 控制 |
 | Unit: rad / Unit: deg | 角度用弧度或角度顯示 |
+| Trail: Off / Trail: On | 顯示或隱藏末端軌跡 |
+| Clear trail | 清除軌跡 |
 
 **關節模式**：拖動關節的滑桿，或在文字框輸入數值後按 Enter。旋轉關節用弧度或角度，滑動關節用公尺。
 
@@ -193,6 +201,8 @@ uv run src/core.py model/mujoco_menagerie/universal_robots_ur5e/scene.xml
 - 面板會顯示 IK 誤差；出現「out of reach?」表示目標搆不到。
 - IK 模式下關節滑桿是唯讀的，只顯示解出來的關節角度。
 - 3D 畫面中的粉紅球是目標點，紅、綠、藍線是目標姿態。
+
+**末端軌跡**：開啟 **Trail: On** 後，畫面會用橙色線畫出末端走過的路徑。不論是拖曳、滑桿、IK 輸入或回放記錄，都會畫出來，越舊的部分越淡。軌跡記錄的是末端在模擬中的實際位置，最多保留最近 1000 點，換末端 frame 或載入其他模型時會清除。
 
 **Record 分頁（記錄與回放動作）**
 

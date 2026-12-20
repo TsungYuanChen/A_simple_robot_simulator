@@ -40,6 +40,8 @@ class GuiCallbacks:
     on_play: Callable[[float, bool], None]  # Play/Stop button: (seconds per move, loop)
     on_wp_delete: Callable[[int], None]  # delete waypoint (0-based index)
     on_wp_clear: Callable[[], None]
+    on_trail_toggle: Callable[[], None]  # show/hide the end-effector trail; core answers with set_trail()
+    on_trail_clear: Callable[[], None]
 
 
 IK_AXES = ("X", "Y", "Z", "Roll", "Pitch", "Yaw")  # first three in m, last three angles
@@ -147,8 +149,10 @@ class SimulatorGUI:
             dpg.add_button(label="Exit", callback=lambda: self.cb.on_exit())
         dpg.add_text("No model loaded", tag="status_text", wrap=self.PANEL_WIDTH - 10)
         with dpg.group(horizontal=True):
-            dpg.add_text("Angle unit")
             dpg.add_button(label="Unit: rad", tag="unit_button", callback=self._on_toggle_unit)
+            dpg.add_button(label="Trail: Off", tag="trail_button", width=90,
+                           callback=lambda: self.cb.on_trail_toggle())
+            dpg.add_button(label="Clear trail", callback=lambda: self.cb.on_trail_clear())
         with dpg.tab_bar():
             with dpg.tab(label="Control"):
                 self._build_control_tab()
@@ -216,6 +220,9 @@ class SimulatorGUI:
         dpg.destroy_context()
 
     # ---------- updates from the core ----------
+
+    def set_trail(self, on: bool) -> None:
+        dpg.configure_item("trail_button", label="Trail: On" if on else "Trail: Off")
 
     def set_status(self, text: str) -> None:
         dpg.set_value("status_text", text)
