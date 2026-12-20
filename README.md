@@ -10,7 +10,7 @@ A desktop robot simulator that uses [MuJoCo](https://github.com/google-deepmind/
 
 ### Features
 
-- Load any MuJoCo robot model (MJCF `.xml` or `.urdf`) from a file dialog or the command line.
+- Load any MuJoCo robot model (MJCF `.xml` or `.urdf`) from a file dialog, the command line, or by dragging the file from Finder onto the 3D view.
 - Run, pause and reset the simulation, which advances at real-time speed.
 - **Joint mode:** one slider and one text box per joint, created automatically from the model. Angles can be shown in radians or degrees.
 - **IK mode:** move the end-effector to a target position and orientation, and the joint angles are solved automatically.
@@ -41,7 +41,7 @@ The menagerie submodule is large (about 2.7 GB). If you only need the sample arm
 uv run src/core.py model/simple_arm.xml
 ```
 
-Or run `uv run src/core.py` and choose a model with **Load Model**. For menagerie robots, open the `scene.xml` file, which includes a floor and lights:
+Or run `uv run src/core.py` and choose a model with **Load Model**, or drag a `.xml` / `.urdf` file from Finder onto the 3D view (macOS; untested on Linux, not available on Windows). For menagerie robots, open the `scene.xml` file, which includes a floor and lights:
 
 ```bash
 uv run src/core.py model/mujoco_menagerie/franka_emika_panda/scene.xml
@@ -110,6 +110,7 @@ src/
   model_loader.py   Loads models and lists the controllable joints
   ik_controller.py  End-effector IK with mink
   recorder.py       Waypoint recording and playback
+  file_drop.py      Load models dragged onto the window (GLFW drop callback)
 model/
   simple_arm.xml    Sample 3-joint arm
   mujoco_menagerie/ MuJoCo Menagerie robots (git submodule)
@@ -137,7 +138,7 @@ tools/              Shared helper tools
 
 ### 功能
 
-- 從檔案對話框或命令列載入任何 MuJoCo 機器人模型（MJCF `.xml` 或 `.urdf`）。
+- 從檔案對話框、命令列，或直接把檔案從 Finder 拖進 3D 畫面，載入任何 MuJoCo 機器人模型（MJCF `.xml` 或 `.urdf`）。
 - 可以執行、暫停和重置模擬，模擬速度與真實時間同步。
 - **Joint mode（關節模式）**：依照模型自動為每個關節產生一個滑桿和一個文字框，角度可以用弧度或角度顯示。
 - **IK mode（IK 模式）**：指定末端的目標位置和姿態，關節角度會自動求解。
@@ -168,7 +169,7 @@ menagerie 子模組很大（約 2.7 GB）。如果只需要範例手臂，clone 
 uv run src/core.py model/simple_arm.xml
 ```
 
-也可以只執行 `uv run src/core.py`，再按 **Load Model** 選擇模型。menagerie 的機器人請開啟 `scene.xml`，它包含地板和燈光：
+也可以只執行 `uv run src/core.py`，再按 **Load Model** 選擇模型，或直接把 `.xml` / `.urdf` 檔從 Finder 拖進 3D 畫面（macOS；Linux 未測試，Windows 不支援）。menagerie 的機器人請開啟 `scene.xml`，它包含地板和燈光：
 
 ```bash
 uv run src/core.py model/mujoco_menagerie/franka_emika_panda/scene.xml
@@ -237,6 +238,7 @@ src/
   model_loader.py   載入模型並列出可控制的關節
   ik_controller.py  使用 mink 的末端 IK
   recorder.py       waypoint 的記錄與回放
+  file_drop.py      把模型檔拖進視窗即可載入（GLFW 拖放 callback）
 model/
   simple_arm.xml    3 關節範例手臂
   mujoco_menagerie/ MuJoCo Menagerie 機器人模型（git submodule）

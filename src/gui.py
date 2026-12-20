@@ -15,6 +15,8 @@ from typing import Callable, Sequence
 import dearpygui.dearpygui as dpg
 import numpy as np
 
+from file_drop import FileDropTarget
+
 
 @dataclass
 class GuiCallbacks:
@@ -80,6 +82,7 @@ class SimulatorGUI:
         self._wp_selected: int | None = None
         self._wp_rows: list[int | str] = []  # selectable per table row
         self._playing = False
+        self._file_drop = FileDropTarget()
 
     # ---------- lifecycle ----------
 
@@ -120,8 +123,9 @@ class SimulatorGUI:
                 with dpg.child_window(border=False):
                     dpg.add_image("sim_texture", tag="sim_image")
                     dpg.add_text("Drag robot: move it with IK (Shift: horizontal, right drag: rotate)\n"
-                                 "Drag background: left rotates, right pans, wheel zooms",
-                                 color=(150, 150, 150))
+                                 "Drag background: left rotates, right pans, wheel zooms\n"
+                                 "Drop a .xml / .urdf file here from Finder to load it",
+                                 color=(150, 150, 150), tag="view_hint")
 
         with dpg.handler_registry():
             # Registered before the move handler so a press is handled first.
@@ -138,6 +142,11 @@ class SimulatorGUI:
         dpg.setup_dearpygui()
         dpg.show_viewport()
         dpg.set_primary_window("main_window", True)
+        if not self._file_drop.install():  # e.g. Windows: no OS file drop, drop the hint
+            dpg.set_value("view_hint", "\n".join(dpg.get_value("view_hint").splitlines()[:2]))
+        else:
+            dpg.set_value("status_text", "No model loaded.\nDrop a .xml / .urdf file onto the window, "
+                                         "or use Load Model.")
 
     def _build_control_panel(self) -> None:
         dpg.add_text("Simulation")
@@ -212,6 +221,9 @@ class SimulatorGUI:
         """Draw one frame, then run the callbacks it triggered on this thread."""
         dpg.render_dearpygui_frame()
         dpg.run_callbacks(dpg.get_callback_queue())
+        dropped = self._file_drop.take_dropped()
+        if dropped:  # files dragged onto the window: load the first one
+            self.cb.on_load(dropped[0])
 
     def stop(self) -> None:
         dpg.stop_dearpygui()
