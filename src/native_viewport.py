@@ -1,22 +1,11 @@
-"""Accept files dragged onto the Dear PyGui window from the desktop / Finder.
-
-Dear PyGui (2.x) has no API for OS file drops, but on macOS and Linux it
-creates its window with GLFW, which it links statically and exports. This
-module finds that GLFW window and installs a GLFW drop callback via ctypes.
-
-The callback runs inside dpg.render_dearpygui_frame() (during GLFW's event
-polling), so it only queues the paths; call take_dropped() after the frame
-and handle them then.
-
-Tested on macOS. Linux uses the same GLFW call but is untested; Windows is
-not supported (Dear PyGui does not use GLFW there).
-"""
+"""Access Dear PyGui's own GLFW window for Linux rendering and file drops."""
 
 from __future__ import annotations
 
 import ctypes
 import ctypes.util
 import sys
+from functools import partial
 
 import dearpygui._dearpygui as _dpg_native
 
@@ -24,29 +13,50 @@ import dearpygui._dearpygui as _dpg_native
 _DROP_FUN = ctypes.CFUNCTYPE(None, ctypes.c_void_p, ctypes.c_int, ctypes.POINTER(ctypes.c_char_p))
 
 
-class FileDropTarget:
+class NativeViewport:
     def __init__(self):
+        self._make_current = None
         self._queue: list[str] = []
         self._callback = _DROP_FUN(self._on_drop)  # keep a reference: GLFW holds a raw pointer
-        self.enabled = False
-        self.error = ""
 
-    def install(self) -> bool:
-        """Hook the drop callback. Call after dpg.show_viewport(). Returns True on success."""
-        try:
+    def attach(self) -> bool:
+        """Call after show_viewport(), before MuJoCo renders. Return file drop support."""
+        if sys.platform == "linux":
+            # MuJoCo uses a separate copy of GLFW. Only Dear PyGui's copy
+            # knows the window that was current when the viewport opened.
             lib = ctypes.CDLL(_dpg_native.__file__)
-            window = _find_glfw_window(lib)
+            lib.glfwGetCurrentContext.restype = ctypes.c_void_p
+            window = lib.glfwGetCurrentContext()
             if not window:
-                self.error = "could not find Dear PyGui's GLFW window"
+                raise RuntimeError("Dear PyGui could not create an OpenGL context on X11.")
+            lib.glfwMakeContextCurrent.argtypes = [ctypes.c_void_p]
+            lib.glfwMakeContextCurrent.restype = None
+            self._make_current = partial(lib.glfwMakeContextCurrent, window)
+        elif sys.platform == "darwin":
+            try:
+                lib = ctypes.CDLL(_dpg_native.__file__)
+                window = _find_glfw_window_cocoa(lib)
+            except (OSError, AttributeError):
                 return False
+            if not window:
+                return False
+        else:
+            # The Windows viewport uses DirectX and has no GLFW window.
+            return False
+
+        # File drop is optional even when context switching is required.
+        try:
             lib.glfwSetDropCallback.restype = ctypes.c_void_p
             lib.glfwSetDropCallback.argtypes = [ctypes.c_void_p, _DROP_FUN]
             lib.glfwSetDropCallback(window, self._callback)
-        except (OSError, AttributeError) as exc:  # symbol missing on this platform/build
-            self.error = str(exc)
+        except AttributeError:
             return False
-        self.enabled = True
         return True
+
+    def restore_context(self) -> None:
+        """Rebind the GUI context after MuJoCo renders or destroys its context."""
+        if self._make_current is not None:
+            self._make_current()
 
     def take_dropped(self) -> list[str]:
         """Paths dropped since the last call."""
@@ -56,14 +66,6 @@ class FileDropTarget:
     def _on_drop(self, window, count, paths) -> None:
         for i in range(count):
             self._queue.append(paths[i].decode("utf-8", errors="replace"))
-
-
-def _find_glfw_window(lib: ctypes.CDLL) -> int | None:
-    if sys.platform == "darwin":
-        return _find_glfw_window_cocoa(lib)
-    # Linux: Dear PyGui renders with OpenGL there, so its window owns the current context.
-    lib.glfwGetCurrentContext.restype = ctypes.c_void_p
-    return lib.glfwGetCurrentContext()
 
 
 def _find_glfw_window_cocoa(lib: ctypes.CDLL) -> int | None:

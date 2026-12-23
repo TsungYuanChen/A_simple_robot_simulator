@@ -10,7 +10,7 @@ A desktop robot simulator that uses [MuJoCo](https://github.com/google-deepmind/
 
 ### Features
 
-- Load any MuJoCo robot model (MJCF `.xml` or `.urdf`) from a file dialog, the command line, or by dragging the file from Finder onto the 3D view.
+- Load MuJoCo robot models (MJCF `.xml` or `.urdf`) from a file dialog or the command line. macOS and Ubuntu also support dropping files onto the window when the drop hint is visible.
 - Run, pause and reset the simulation, which advances at real-time speed.
 - **Joint mode:** one slider and one text box per joint, created automatically from the model. Angles can be shown in radians or degrees.
 - **IK mode:** move the end-effector to a target position and orientation, and the joint angles are solved automatically.
@@ -21,32 +21,51 @@ A desktop robot simulator that uses [MuJoCo](https://github.com/google-deepmind/
 
 ### Requirements
 
-- Python 3.11 or newer
-- [uv](https://docs.astral.sh/uv/) (manages Python and the dependencies)
-- Tested on macOS (Apple Silicon)
+Install Git and [uv](https://docs.astral.sh/uv/getting-started/installation/). Open a new terminal after installing uv. The simulator needs a graphical desktop and an OpenGL driver.
+
+| Desktop target | Install uv | Graphics |
+| --- | --- | --- |
+| Windows x64 | `winget install --id=astral-sh.uv -e` | Use native PowerShell with an up-to-date graphics driver. |
+| Ubuntu x86-64 | `curl -LsSf https://astral.sh/uv/install.sh \| sh` | Use X11 or XWayland on a Wayland desktop. |
+| macOS 13+ on Apple Silicon | `brew install uv` | Use a native arm64 terminal. The locked packages do not include Intel Mac builds. |
+
+If Windows reports a missing `MSVCP140` or `VCRUNTIME140` DLL, install the [Microsoft Visual C++ v14 Redistributable for x64](https://learn.microsoft.com/en-us/cpp/windows/latest-supported-vc-redist).
+
+On a minimal Ubuntu installation, install the X11 and OpenGL libraries if missing.
+
+```bash
+sudo apt-get update
+sudo apt-get install libgl1 libgl1-mesa-dri libglx-mesa0 libx11-6 libxrandr2 libxinerama1 libxcursor1 libxi6
+```
 
 ### Installation
 
-```bash
-git clone --recurse-submodules https://github.com/TsungYuanChen/A_simple_robot_simulator.git
+Use the same commands in PowerShell, Bash or Zsh. Each machine creates its own `.venv` with Python 3.13 from `.python-version` and the dependencies in `uv.lock`. Keep `.venv` local to each machine.
+
+```sh
+git clone https://github.com/TsungYuanChen/A_simple_robot_simulator.git
 cd A_simple_robot_simulator
-uv sync
+uv sync --locked
 ```
 
-The menagerie submodule is large (about 2.7 GB). If you only need the sample arm, clone without `--recurse-submodules`. You can fetch the menagerie later with `git submodule update --init`.
+The sample arm is included. For more robots, download the optional Menagerie collection (about 2.7 GB) with `git submodule update --init`.
 
 ### Running
 
 ```bash
-uv run src/core.py model/simple_arm.xml
+uv run --locked src/core.py model/simple_arm.xml
 ```
 
-Or run `uv run src/core.py` and choose a model with **Load Model**, or drag a `.xml` / `.urdf` file from Finder onto the 3D view (macOS; untested on Linux, not available on Windows). For menagerie robots, open the `scene.xml` file, which includes a floor and lights:
+Run `uv run --locked src/core.py` to choose a file with **Load Model** on any platform. On Windows, use this button or a command-line path to load files. For Menagerie robots, open `scene.xml` to include the floor and lights.
 
 ```bash
-uv run src/core.py model/mujoco_menagerie/franka_emika_panda/scene.xml
-uv run src/core.py model/mujoco_menagerie/universal_robots_ur5e/scene.xml
+uv run --locked src/core.py model/mujoco_menagerie/franka_emika_panda/scene.xml
+uv run --locked src/core.py model/mujoco_menagerie/universal_robots_ur5e/scene.xml
 ```
+
+### Check the environment
+
+Run `uv run --locked tools/check_env.py --gui` to check physics and IK, open a window, render the sample arm twice and exit. Omit `--gui` to check the installation without a display. [GitHub Actions](.github/workflows/simulator.yml) runs the simulation checks on all three systems and tests the GUI on Ubuntu with Xvfb.
 
 ### Controls
 
@@ -110,11 +129,11 @@ src/
   model_loader.py   Loads models and lists the controllable joints
   ik_controller.py  End-effector IK with mink
   recorder.py       Waypoint recording and playback
-  file_drop.py      Load models dragged onto the window (GLFW drop callback)
+  native_viewport.py  Linux OpenGL context switching and desktop file drops
 model/
   simple_arm.xml    Sample 3-joint arm
   mujoco_menagerie/ MuJoCo Menagerie robots (git submodule)
-tools/              Shared helper tools
+tools/check_env.py  Simulation and optional desktop checks
 ```
 
 ### Known limitations
@@ -138,7 +157,7 @@ tools/              Shared helper tools
 
 ### 功能
 
-- 從檔案對話框、命令列，或直接把檔案從 Finder 拖進 3D 畫面，載入任何 MuJoCo 機器人模型（MJCF `.xml` 或 `.urdf`）。
+- 從檔案對話框或命令列載入 MuJoCo 機器人模型（MJCF `.xml` 或 `.urdf`）。macOS 和 Ubuntu 若有顯示拖放提示，也可以把檔案拖進視窗。
 - 可以執行、暫停和重置模擬，模擬速度與真實時間同步。
 - **Joint mode（關節模式）**：依照模型自動為每個關節產生一個滑桿和一個文字框，角度可以用弧度或角度顯示。
 - **IK mode（IK 模式）**：指定末端的目標位置和姿態，關節角度會自動求解。
@@ -149,32 +168,51 @@ tools/              Shared helper tools
 
 ### 系統需求
 
-- Python 3.11 以上
-- [uv](https://docs.astral.sh/uv/)（管理 Python 版本和套件）
-- 已在 macOS（Apple Silicon）上測試
+先安裝 Git 和 [uv](https://docs.astral.sh/uv/getting-started/installation/)，再重新開啟終端機。模擬器需要圖形桌面和支援 OpenGL 的顯示驅動程式。
+
+| 目標平台 | 安裝 uv | 執行環境 |
+| --- | --- | --- |
+| Windows x64 | `winget install --id=astral-sh.uv -e` | 使用 Windows 原生 PowerShell，並更新顯示卡驅動程式。 |
+| Ubuntu x86-64 | `curl -LsSf https://astral.sh/uv/install.sh \| sh` | 使用 X11 桌面，或在 Wayland 桌面啟用 XWayland。 |
+| macOS 13 以上，Apple Silicon | `brew install uv` | 使用原生 arm64 終端機。目前鎖定的套件缺少 Intel Mac 版本。 |
+
+如果 Windows 顯示缺少 `MSVCP140` 或 `VCRUNTIME140` 相關 DLL，請安裝 [Microsoft Visual C++ v14 可轉散發套件（x64）](https://learn.microsoft.com/zh-tw/cpp/windows/latest-supported-vc-redist)。
+
+如果使用精簡版 Ubuntu，缺少 X11 或 OpenGL 函式庫時可以執行以下指令。
+
+```bash
+sudo apt-get update
+sudo apt-get install libgl1 libgl1-mesa-dri libglx-mesa0 libx11-6 libxrandr2 libxinerama1 libxcursor1 libxi6
+```
 
 ### 安裝
 
-```bash
-git clone --recurse-submodules https://github.com/TsungYuanChen/A_simple_robot_simulator.git
+PowerShell、Bash 和 Zsh 都可以用同一組指令。uv 會依照 `.python-version` 使用 Python 3.13，並依照 `uv.lock` 安裝套件。每台電腦各自建立 `.venv`，請勿跨系統複製這個資料夾。
+
+```sh
+git clone https://github.com/TsungYuanChen/A_simple_robot_simulator.git
 cd A_simple_robot_simulator
-uv sync
+uv sync --locked
 ```
 
-menagerie 子模組很大（約 2.7 GB）。如果只需要範例手臂，clone 時可以不加 `--recurse-submodules`，之後要用再執行 `git submodule update --init` 下載。
+專案已包含範例手臂。需要其他機器人時，再執行 `git submodule update --init` 下載 Menagerie 模型庫（約 2.7 GB）。
 
 ### 執行
 
 ```bash
-uv run src/core.py model/simple_arm.xml
+uv run --locked src/core.py model/simple_arm.xml
 ```
 
-也可以只執行 `uv run src/core.py`，再按 **Load Model** 選擇模型，或直接把 `.xml` / `.urdf` 檔從 Finder 拖進 3D 畫面（macOS；Linux 未測試，Windows 不支援）。menagerie 的機器人請開啟 `scene.xml`，它包含地板和燈光：
+三個平台都可以執行 `uv run --locked src/core.py`，再按 **Load Model** 選擇模型。Windows 請使用這個按鈕或從命令列指定檔案路徑。載入 Menagerie 的機器人時，開啟 `scene.xml` 就能一併載入地板和燈光。
 
 ```bash
-uv run src/core.py model/mujoco_menagerie/franka_emika_panda/scene.xml
-uv run src/core.py model/mujoco_menagerie/universal_robots_ur5e/scene.xml
+uv run --locked src/core.py model/mujoco_menagerie/franka_emika_panda/scene.xml
+uv run --locked src/core.py model/mujoco_menagerie/universal_robots_ur5e/scene.xml
 ```
+
+### 檢查環境
+
+執行 `uv run --locked tools/check_env.py --gui` 會檢查物理模擬和逆運動學，接著開啟視窗、載入並繪製範例手臂兩次，然後自動關閉。沒有圖形桌面時可省略 `--gui`。[GitHub Actions](.github/workflows/simulator.yml) 會在三個平台執行模擬檢查，並在 Ubuntu 透過 Xvfb 測試視窗顯示。
 
 ### 操作說明
 
@@ -238,11 +276,11 @@ src/
   model_loader.py   載入模型並列出可控制的關節
   ik_controller.py  使用 mink 的末端 IK
   recorder.py       waypoint 的記錄與回放
-  file_drop.py      把模型檔拖進視窗即可載入（GLFW 拖放 callback）
+  native_viewport.py  Linux OpenGL 繪圖環境切換與檔案拖放
 model/
   simple_arm.xml    3 關節範例手臂
   mujoco_menagerie/ MuJoCo Menagerie 機器人模型（git submodule）
-tools/              共用工具
+tools/check_env.py  模擬與視窗環境檢查
 ```
 
 ### 已知限制

@@ -8,6 +8,8 @@ those callbacks to the simulation.
 from __future__ import annotations
 
 import math
+import os
+import sys
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable, Sequence
@@ -15,7 +17,7 @@ from typing import Callable, Sequence
 import dearpygui.dearpygui as dpg
 import numpy as np
 
-from file_drop import FileDropTarget
+from native_viewport import NativeViewport
 
 
 @dataclass
@@ -82,11 +84,16 @@ class SimulatorGUI:
         self._wp_selected: int | None = None
         self._wp_rows: list[int | str] = []  # selectable per table row
         self._playing = False
-        self._file_drop = FileDropTarget()
+        self._viewport = NativeViewport()
 
     # ---------- lifecycle ----------
 
     def build(self) -> None:
+        if sys.platform == "linux" and not os.environ.get("DISPLAY"):
+            raise RuntimeError(
+                "The simulator needs an X11 display. Start it from a desktop session "
+                "with X11 or XWayland, or use xvfb-run for automated checks."
+            )
         dpg.create_context()
         # Run widget callbacks on the main thread (see render_frame) instead of
         # Dear PyGui's worker thread: MuJoCo's GL context and MjData are used
@@ -124,7 +131,7 @@ class SimulatorGUI:
                     dpg.add_image("sim_texture", tag="sim_image")
                     dpg.add_text("Drag robot: move it with IK (Shift: horizontal, right drag: rotate)\n"
                                  "Drag background: left rotates, right pans, wheel zooms\n"
-                                 "Drop a .xml / .urdf file here from Finder to load it",
+                                 "Drop a .xml / .urdf file here to load it",
                                  color=(150, 150, 150), tag="view_hint")
 
         with dpg.handler_registry():
@@ -142,7 +149,7 @@ class SimulatorGUI:
         dpg.setup_dearpygui()
         dpg.show_viewport()
         dpg.set_primary_window("main_window", True)
-        if not self._file_drop.install():  # e.g. Windows: no OS file drop, drop the hint
+        if not self._viewport.attach():
             dpg.set_value("view_hint", "\n".join(dpg.get_value("view_hint").splitlines()[:2]))
         else:
             dpg.set_value("status_text", "No model loaded.\nDrop a .xml / .urdf file onto the window, "
@@ -219,9 +226,10 @@ class SimulatorGUI:
 
     def render_frame(self) -> None:
         """Draw one frame, then run the callbacks it triggered on this thread."""
+        self._viewport.restore_context()
         dpg.render_dearpygui_frame()
         dpg.run_callbacks(dpg.get_callback_queue())
-        dropped = self._file_drop.take_dropped()
+        dropped = self._viewport.take_dropped()
         if dropped:  # files dragged onto the window: load the first one
             self.cb.on_load(dropped[0])
 
@@ -229,6 +237,7 @@ class SimulatorGUI:
         dpg.stop_dearpygui()
 
     def shutdown(self) -> None:
+        self._viewport.restore_context()
         dpg.destroy_context()
 
     # ---------- updates from the core ----------

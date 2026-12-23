@@ -12,6 +12,9 @@ import sys
 # CGL on macOS avoids a second GLFW instance next to Dear PyGui's.
 if sys.platform == "darwin":
     os.environ.setdefault("MUJOCO_GL", "cgl")
+elif sys.platform == "linux":
+    # Dear PyGui uses X11, including XWayland on a Wayland desktop.
+    os.environ.setdefault("PYGLFW_LIBRARY_VARIANT", "x11")
 
 import time
 from collections import deque
